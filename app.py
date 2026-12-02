@@ -125,6 +125,25 @@ def _is_weekday(d: date) -> bool:
     return d.weekday() < 5
 
 
+def time_select(label: str, default: str | object, key: str | None = None):
+    """30分刻み（08:30〜20:00）のドロップダウンで時刻を選ばせ、datetime.time を返す。
+
+    default は "HH:MM" 文字列または datetime.time。選択肢にない時刻（例：09:15）は
+    丸めずにそのまま選択肢へ追加し、初期値として表示する。
+    """
+    default_str = default if isinstance(default, str) else default.strftime("%H:%M")
+    options: list[str] = []
+    cur = datetime.strptime("08:30", "%H:%M")
+    last = datetime.strptime("20:00", "%H:%M")
+    while cur <= last:
+        options.append(cur.strftime("%H:%M"))
+        cur += timedelta(minutes=30)
+    if default_str not in options:
+        options = sorted(options + [default_str])
+    selected = st.selectbox(label, options=options, index=options.index(default_str), key=key)
+    return datetime.strptime(selected, "%H:%M").time()
+
+
 def _weekdays_in_date_range(start: date, end: date) -> list[date]:
     """開始日〜終了日のうち平日のみを昇順で返す。"""
     if end < start:
@@ -1271,12 +1290,12 @@ def show_calendar_page():
 
                             col_time1, col_time2 = st.columns(2)
                             with col_time1:
-                                edit_start_time_input = st.time_input(
-                                    "開始時間", value=edit_start_time, key=f"cal_edit_att_start_time_{event_id}"
+                                edit_start_time_input = time_select(
+                                    "開始時間", edit_start_time, key=f"cal_edit_att_start_time_{event_id}"
                                 )
                             with col_time2:
-                                edit_end_time_input = st.time_input(
-                                    "終了時間", value=edit_end_time, key=f"cal_edit_att_end_time_{event_id}"
+                                edit_end_time_input = time_select(
+                                    "終了時間", edit_end_time, key=f"cal_edit_att_end_time_{event_id}"
                                 )
 
                             edit_remarks_input = st.text_area(
@@ -1290,6 +1309,8 @@ def show_calendar_page():
                             if submitted:
                                 if edit_end < edit_start:
                                     st.error("終了日は開始日以降を選択してください。")
+                                elif edit_end_time_input <= edit_start_time_input:
+                                    st.error("終了時間は開始時間より後を選択してください。")
                                 else:
                                     weekday_dates = _weekdays_in_date_range(edit_start, edit_end)
                                     if not weekday_dates:
@@ -1486,9 +1507,13 @@ def show_calendar_page():
                     # 時間入力
                     col_time1, col_time2 = st.columns(2)
                     with col_time1:
-                        edit_start_time_input = st.time_input("開始時間", value=edit_start_time)
+                        edit_start_time_input = time_select(
+                            "開始時間", edit_start_time, key=f"cal_edit_event_start_time_{event_id}"
+                        )
                     with col_time2:
-                        edit_end_time_input = st.time_input("終了時間", value=edit_end_time)
+                        edit_end_time_input = time_select(
+                            "終了時間", edit_end_time, key=f"cal_edit_event_end_time_{event_id}"
+                        )
                     
                     edit_description = st.text_area("説明", value=description if description != 'なし' else '', height=100)
                     
@@ -1501,6 +1526,8 @@ def show_calendar_page():
                             st.warning("イベント名を入力してください。")
                         elif edit_end < edit_start:
                             st.error("終了日は開始日以降を選択してください。")
+                        elif edit_end_time_input <= edit_start_time_input:
+                            st.error("終了時間は開始時間より後を選択してください。")
                         else:
                             spreadsheet_id = get_spreadsheet_id()
                             updated_data = {
@@ -1658,8 +1685,8 @@ def show_leave_application_page():
                 end_time = datetime.strptime("17:00", "%H:%M").time()
                 st.write("")  # スペース調整
             elif not is_full_day:
-                start_time = st.time_input("開始時間", value=datetime.strptime("08:30", "%H:%M").time())
-                end_time = st.time_input("終了時間", value=datetime.strptime("17:00", "%H:%M").time())
+                start_time = time_select("開始時間", "08:30")
+                end_time = time_select("終了時間", "17:00")
             else:
                 # 1日休みの場合は固定値
                 start_time = datetime.strptime("08:30", "%H:%M").time()
@@ -1679,6 +1706,11 @@ def show_leave_application_page():
             # 日付の妥当性チェック
             if end_date < start_date:
                 st.error("❌ 終了日は開始日以降を選択してください。")
+                return
+
+            # 時刻の妥当性チェック（1日休み・人間ドック等は固定値のため対象外）
+            if not is_full_day and not is_exempt_reason and end_time <= start_time:
+                st.error("❌ 終了時間は開始時間より後を選択してください。")
                 return
 
             # 人間ドック・健康診断は1日のみ（複数日にまたがらない）
@@ -2213,9 +2245,9 @@ def show_events_page():
             if not is_event_full_day:
                 col3, col4 = st.columns(2)
                 with col3:
-                    event_start_time = st.time_input("開始時間", value=datetime.strptime("08:30", "%H:%M").time())
+                    event_start_time = time_select("開始時間", "08:30")
                 with col4:
-                    event_end_time = st.time_input("終了時間", value=datetime.strptime("17:00", "%H:%M").time())
+                    event_end_time = time_select("終了時間", "17:00")
             else:
                 # 1日休みの場合は固定値
                 event_start_time = datetime.strptime("08:30", "%H:%M").time()
@@ -2232,6 +2264,8 @@ def show_events_page():
                     st.error("❌ 終了日は開始日以降を選択してください。")
                 elif end_date > start_date and not _weekdays_in_date_range(start_date, end_date):
                     st.error("❌ 指定期間に平日が含まれていません（土日のみの期間は登録できません）。")
+                elif not is_event_full_day and event_end_time <= event_start_time:
+                    st.error("❌ 終了時間は開始時間より後を選択してください。")
                 else:
                     # 1日休みの場合は時間を強制的に08:30-17:00に設定
                     if is_event_full_day:
@@ -2438,9 +2472,9 @@ def show_events_page():
                         # 時間入力
                         col_time1, col_time2 = st.columns(2)
                         with col_time1:
-                            edit_start_time_input = st.time_input("開始時間", value=edit_start_time, key=f"edit_start_time_{event_id}_{idx}")
+                            edit_start_time_input = time_select("開始時間", edit_start_time, key=f"edit_start_time_{event_id}_{idx}")
                         with col_time2:
-                            edit_end_time_input = st.time_input("終了時間", value=edit_end_time, key=f"edit_end_time_{event_id}_{idx}")
+                            edit_end_time_input = time_select("終了時間", edit_end_time, key=f"edit_end_time_{event_id}_{idx}")
                         
                         edit_description = st.text_area("説明", value=row.get('description', ''), height=100)
                         
@@ -2453,6 +2487,8 @@ def show_events_page():
                                 st.warning("イベント名を入力してください。")
                             elif edit_end < edit_start:
                                 st.error("終了日は開始日以降を選択してください。")
+                            elif edit_end_time_input <= edit_start_time_input:
+                                st.error("終了時間は開始時間より後を選択してください。")
                             else:
                                 updated_data = {
                                     "event_id": event_id,
