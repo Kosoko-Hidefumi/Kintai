@@ -1982,28 +1982,41 @@ def show_overtime_compensation_page():
             # リアルタイム計算のため、フォーム外に入力を置く
             overtime_date = st.date_input("残業日", value=date.today(), key="overtime_date")
 
-            col1, col2 = st.columns(2)
-            with col1:
-                start_time = st.time_input(
-                    "開始時間",
-                    value=datetime.strptime("17:00", "%H:%M").time(),
-                    key="overtime_start_time",
-                )
-            with col2:
-                end_time = st.time_input(
-                    "終了時間",
-                    value=datetime.strptime("19:00", "%H:%M").time(),
-                    key="overtime_end_time",
-                )
-
-            start_str = start_time.strftime("%H:%M")
-            end_str = end_time.strftime("%H:%M")
+            overtime_input_type = st.radio(
+                "残業時間の入力方法",
+                options=["時間を指定", "1日（8時間）"],
+                index=0,
+                horizontal=True,
+                help="週末・祝日に1日出勤した場合は「1日（8時間）」を選んでください",
+                key="overtime_input_type",
+            )
 
             overtime_hours = 0.0
-            if end_time <= start_time:
-                st.error("終了時間は開始時間以降を選択してください。")
+            if overtime_input_type == "1日（8時間）":
+                st.info("🕐 1日分（8時間）として申請します。")
+                overtime_hours = 8.0
             else:
-                overtime_hours = calculate_duration_hours(start_str, end_str)
+                col1, col2 = st.columns(2)
+                with col1:
+                    start_time = st.time_input(
+                        "開始時間",
+                        value=datetime.strptime("17:00", "%H:%M").time(),
+                        key="overtime_start_time",
+                    )
+                with col2:
+                    end_time = st.time_input(
+                        "終了時間",
+                        value=datetime.strptime("19:00", "%H:%M").time(),
+                        key="overtime_end_time",
+                    )
+
+                start_str = start_time.strftime("%H:%M")
+                end_str = end_time.strftime("%H:%M")
+
+                if end_time <= start_time:
+                    st.error("終了時間は開始時間以降を選択してください。")
+                else:
+                    overtime_hours = calculate_duration_hours(start_str, end_str)
 
             balance = calculate_compensatory_balance(spreadsheet_id, staff_name)
             balance_hours_preview = balance["balance_hours"]
