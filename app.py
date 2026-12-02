@@ -213,12 +213,10 @@ def _count_presumed_attendance_days_in_month(
     return len(workdays - excluded)
 
 
-STAFF_MONTHLY_LEAVE_COLUMNS = {
-    "年休": ["年休"],
-    "夏休み": ["夏休み"],
-    "代休": ["代休"],
-    "その他の休み": ["病休", "盆休", "忌引き", "その他"],
-}
+# 休暇種別ごとに1列（年休／夏休み／代休／病休／盆休／忌引き／その他）
+STAFF_MONTHLY_LEAVE_COLUMNS = {t: [t] for t in LEAVE_TYPES}
+# LEAVE_TYPES にない種別（過去の種別・空欄など）は「その他」の列に入れる
+STAFF_MONTHLY_OTHER_LEAVE_COLUMN = "その他"
 STAFF_MONTHLY_VALUE_COLUMNS = ["勤務日数"] + list(STAFF_MONTHLY_LEAVE_COLUMNS)
 
 
@@ -231,7 +229,7 @@ def build_staff_monthly_summary(
 ) -> pd.DataFrame:
     """暦年 year の「職員×月」ごとの勤務日数と休暇取得日数の集計表を返す。
 
-    1行＝職員×月（staff_list の順、1〜12月）。列は 職員名／月／勤務日数／年休／夏休み／代休／その他の休み。
+    1行＝職員×月（staff_list の順、1〜12月）。列は 職員名／月／勤務日数＋休暇種別（LEAVE_TYPES）ごとの列。
     休暇の列は attendance_logs の duration_hours の合計（時間）。duration_hours が
     数値化できない行は day_equivalent×8 時間で補い、どちらも不可なら 0 とする。
     """
@@ -251,7 +249,9 @@ def build_staff_monthly_summary(
             {
                 "staff": df_logs["staff_name"].astype(str).str.strip(),
                 "dt": pd.to_datetime(df_logs["date"], errors="coerce"),
-                "col": df_logs["type"].astype(str).str.strip().map(type_to_col),
+                "col": df_logs["type"].astype(str).str.strip().map(type_to_col).fillna(
+                    STAFF_MONTHLY_OTHER_LEAVE_COLUMN
+                ),
                 "days": hours,
             }
         )
@@ -4145,8 +4145,8 @@ def show_admin_dashboard_page():
     st.subheader("📋 職員別・月別の取得状況")
     st.caption(
         "勤務日数は上の「月別出勤日数」と同じ定義です。"
-        "年休・夏休み・代休・その他の休み（病休・盆休・忌引き・その他）は、その月の取得時間の合計を"
-        "「1D3h」（1日と3時間、8時間＝1D）の形で表示しています。"
+        "休暇は種別ごとに、その月の取得時間の合計を表示しています。"
+        "表示は「1D3h」（1日と3時間、8時間＝1D）の形です。"
     )
     staff_month_year = st.selectbox(
         "集計する暦年",
