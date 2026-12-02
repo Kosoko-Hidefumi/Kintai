@@ -213,6 +213,72 @@ def _count_presumed_attendance_days_in_month(
     return len(workdays - excluded)
 
 
+STAFF_MONTHLY_LEAVE_COLUMNS = {
+    "年休": ["年休"],
+    "夏休み": ["夏休み"],
+    "代休": ["代休"],
+    "その他の休み": ["病休", "盆休", "忌引き", "その他"],
+}
+STAFF_MONTHLY_VALUE_COLUMNS = ["勤務日数"] + list(STAFF_MONTHLY_LEAVE_COLUMNS)
+
+
+def build_staff_monthly_summary(
+    df_logs,
+    year: int,
+    staff_list: list,
+    full_day_leave_by_staff: dict,
+    special_holiday_dates: set[date],
+) -> pd.DataFrame:
+    """暦年 year の「職員×月」ごとの勤務日数と休暇取得日数の集計表を返す。
+
+    1行＝職員×月（staff_list の順、1〜12月）。列は 職員名／月／勤務日数／年休／夏休み／代休／その他の休み。
+    休暇の列は attendance_logs の duration_hours の合計（時間）。duration_hours が
+    数値化できない行は day_equivalent×8 時間で補い、どちらも不可なら 0 とする。
+    """
+    type_to_col = {t: col for col, types in STAFF_MONTHLY_LEAVE_COLUMNS.items() for t in types}
+    leave_totals: dict[tuple[str, int, str], float] = {}
+
+    required = {"date", "staff_name", "type"}
+    if df_logs is not None and not getattr(df_logs, "empty", True) and required <= set(df_logs.columns):
+        def _numeric_col(name: str) -> pd.Series:
+            if name not in df_logs.columns:
+                return pd.Series(float("nan"), index=df_logs.index)
+            return pd.to_numeric(df_logs[name], errors="coerce")
+
+        hours = _numeric_col("duration_hours")
+        hours = hours.fillna(_numeric_col("day_equivalent") * 8.0).fillna(0.0)
+        work = pd.DataFrame(
+            {
+                "staff": df_logs["staff_name"].astype(str).str.strip(),
+                "dt": pd.to_datetime(df_logs["date"], errors="coerce"),
+                "col": df_logs["type"].astype(str).str.strip().map(type_to_col),
+                "days": hours,
+            }
+        )
+        work = work[work["dt"].notna() & work["col"].notna()]
+        work = work[work["dt"].dt.year == year]
+        if not work.empty:
+            grouped = work.groupby(["staff", work["dt"].dt.month, "col"])["days"].sum()
+            leave_totals = {(s, int(m), c): float(v) for (s, m, c), v in grouped.items()}
+
+    rows = []
+    for staff in staff_list:
+        staff_key = str(staff).strip()
+        full_day_dates = full_day_leave_by_staff.get(staff_key, set())
+        for m in range(1, 13):
+            row = {
+                "職員名": staff,
+                "月": m,
+                "勤務日数": _count_presumed_attendance_days_in_month(
+                    year, m, full_day_dates, special_holiday_dates
+                ),
+            }
+            for col in STAFF_MONTHLY_LEAVE_COLUMNS:
+                row[col] = round(leave_totals.get((staff_key, m, col), 0.0), 2)
+            rows.append(row)
+    return pd.DataFrame(rows, columns=["職員名", "月"] + STAFF_MONTHLY_VALUE_COLUMNS)
+
+
 def staff_has_unrestricted_compensatory_leave(staff_name: str) -> bool:
     """代休をシステム残高・適用日ルールの対象外とする職員か。"""
     return COMPENSATORY_UNRESTRICTED_NAME_MARKER in str(staff_name).strip()
@@ -4073,7 +4139,85 @@ def show_admin_dashboard_page():
             mime="text/csv",
             key=f"download_att_days_{admin_att_calendar_year}",
         )
-    
+
+    # 職員別・月別の取得状況
+    st.markdown("---")
+    st.subheader("📋 職員別・月別の取得状況")
+    st.caption(
+        "勤務日数は上の「月別出勤日数」と同じ定義です。"
+        "年休・夏休み・代休・その他の休み（病休・盆休・忌引き・その他）は、その月の取得時間の合計を"
+        "「1D3h」（1日と3時間、8時間＝1D）の形で表示しています。"
+    )
+    staff_month_year = st.selectbox(
+        "集計する暦年",
+        options=att_year_opts,
+        index=_att_year_index,
+        key="admin_staff_month_calendar_year",
+    )
+    staff_month_view = st.radio(
+        "表示の切り替え",
+        options=["月別", "職員別"],
+        horizontal=True,
+        key="admin_staff_month_view",
+    )
+
+    def _fmt_staff_month_days(v) -> str:
+        """時間の合計を「1D3h」形式（8時間＝1D）で表示。0 は "0"。"""
+        total = round(float(v), 2)
+        if total <= 0:
+            return "0"
+        days = int(total // 8)
+        rest = round(total - days * 8, 2)
+        parts = []
+        if days:
+            parts.append(f"{days}D")
+        if rest:
+            parts.append(f"{rest:g}h")
+        return "".join(parts)
+
+    def _render_staff_month_table(df_part: pd.DataFrame, label_col: str, total_label: str) -> None:
+        """集計表に合計行を付けて描画する。"""
+        total_row = {label_col: total_label}
+        for col in STAFF_MONTHLY_VALUE_COLUMNS:
+            total_row[col] = df_part[col].sum()
+        df_view = pd.concat([df_part, pd.DataFrame([total_row])], ignore_index=True)
+        df_view["勤務日数"] = df_view["勤務日数"].astype(int)
+        for col in STAFF_MONTHLY_LEAVE_COLUMNS:
+            df_view[col] = df_view[col].map(_fmt_staff_month_days)
+        _render_static_html_table(df_view[[label_col] + STAFF_MONTHLY_VALUE_COLUMNS])
+
+    if not staff_for_attendance:
+        st.info("職員が登録されていないため、表示できるデータがありません。")
+    else:
+        if df_logs.empty:
+            st.info("勤怠ログがまだ登録されていないため、休暇の列はすべて 0 になります。")
+        df_staff_month = build_staff_monthly_summary(
+            df_logs,
+            staff_month_year,
+            staff_for_attendance,
+            leave_by_staff,
+            special_holiday_dates,
+        )
+        if staff_month_view == "月別":
+            staff_month_selected_month = st.selectbox(
+                "月",
+                options=list(range(1, 13)),
+                index=date.today().month - 1,
+                format_func=lambda m: f"{m}月",
+                key="admin_staff_month_month",
+            )
+            df_part = df_staff_month[df_staff_month["月"] == staff_month_selected_month]
+            _render_staff_month_table(df_part.drop(columns=["月"]), "職員名", "合計")
+        else:
+            staff_month_selected_staff = st.selectbox(
+                "職員",
+                options=staff_for_attendance,
+                key="admin_staff_month_staff",
+            )
+            df_part = df_staff_month[df_staff_month["職員名"] == staff_month_selected_staff].copy()
+            df_part["月"] = df_part["月"].map(lambda m: f"{m}月")
+            _render_staff_month_table(df_part.drop(columns=["職員名"]), "月", "年間計")
+
     if df_logs.empty:
         st.info("勤怠ログがまだ登録されていません。")
     else:
